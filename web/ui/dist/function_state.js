@@ -83,3 +83,25 @@ export function dimmerOn(state, command, level) {
 	}
 	return typeof command === "boolean" ? command : null;
 }
+
+/// The value a level slider shows (homecontrol #121): the target last commanded (a blind's
+/// `positionCommand`, a dimmer's `levelCommand`) while it is newer than every command that moves
+/// freely (a blind's up/down and stop, a dimmer's on/off and step), else the reported value (`position`,
+/// `level`); the target where nothing reports. So the slider stays where it was released while the
+/// actuator travels, also after a reload and for a target set by a wall switch or a rule.
+///
+/// `target` is {value, updated}: the target's number (null when unknown) and its datapoint's
+/// `updated_ms` (0 or null: not known when); `report` is the reported number or null; `moves` are the
+/// `updated_ms` of the free moves' datapoints (0 or null for one without a value). Null where nothing
+/// is known.
+export function sliderValue(target, report, moves) {
+	const hasTarget = target && typeof target.value === "number";
+	if (hasTarget && (typeof report !== "number" || newer(target.updated, moves))) {
+		return target.value;
+	}
+	return typeof report === "number" ? report : null;
+}
+
+function newer(updated, moves) {
+	return !!updated && (moves || []).every((move) => !move || updated > move);
+}

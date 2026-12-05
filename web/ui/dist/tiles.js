@@ -11,7 +11,7 @@ import { t, has as hasText } from "/i18n.js";
 import { label, dpUnit } from "/model.js";
 import { sparkline } from "/chart.js";
 import { hasSpark } from "/history_view.js";
-import { blindState, dimmerOn, flames, heating } from "/function_state.js";
+import { blindState, dimmerOn, flames, heating, sliderValue } from "/function_state.js";
 
 const REPORT_WAIT_MS = 5000;
 
@@ -198,30 +198,45 @@ export function functionTile(fn, env) {
 	const controls = [];
 	let slider = null;
 	let sliderRole = null;
+	let sliderReportRole = null;
+	let sliderMoves = [];
 	let sliderEditing = false;
+	// While the command of a released slider is on its way: the slider stays where it was released
+	// until the controller reports the new target (homecontrol #121).
+	let sliderSending = false;
 	let setpointText = null;
 	let spark = null;
 
-	function rangeControl(role, reportRole, labelKey) {
+	/// A level slider commanding `role`, showing `reportRole`'s report except while the target is newer
+	/// than the last command of the `moves` roles (sliderValue).
+	function rangeControl(role, reportRole, moves, labelKey) {
 		const input = h("input", { type: "range", min: 0, max: 100, step: 1, class: "slider", "aria-label": t(labelKey, { name }) });
 		input.addEventListener("input", () => {
 			sliderEditing = true;
 			stateText.textContent = formatNumber(Number(input.value), unitOf(role) || "%", 0);
 		});
-		input.addEventListener("change", () => {
+		input.addEventListener("change", async () => {
 			sliderEditing = false;
-			send(role, Number(input.value), reportRole);
+			sliderSending = true;
+			try {
+				await send(role, Number(input.value), reportRole);
+			} finally {
+				sliderSending = false;
+				update();
+			}
 		});
 		input.addEventListener("blur", () => {
 			sliderEditing = false;
 		});
 		slider = input;
-		sliderRole = reportRole && has(reportRole) ? reportRole : role;
+		sliderRole = role;
+		sliderReportRole = reportRole && has(reportRole) ? reportRole : null;
+		sliderMoves = moves.filter(has);
 		return input;
 	}
 
 	if (fn.kind === "dimmer" && writable("levelCommand")) {
-		controls.push(rangeControl("levelCommand", "level", "tile.level"));
+		controls.push(rangeControl("levelCommand", "level", ["command", "step"], "tile.level"));
 	}
 	if (fn.kind === "dimmer" && writable("step")) {
 		// Relative dimming (KNX DPT 3.007): the control bit is the direction, the value the step code;
@@ -244,7 +259,7 @@ export function functionTile(fn, env) {
 		}
 		controls.push(h("div", { class: "button-row" }, buttons));
 		if (writable("positionCommand")) {
-			controls.push(rangeControl("positionCommand", "position", "tile.position"));
+			controls.push(rangeControl("positionCommand", "position", ["move", "stop"], "tile.position"));
 		}
 	}
 	let flameRow = null;
@@ -378,8 +393,13 @@ export function functionTile(fn, env) {
 		if (pressedState) {
 			iconElement.setAttribute("aria-pressed", on ? "true" : "false");
 		}
-		if (slider && !sliderEditing) {
-			const v = number(sliderRole);
+		if (slider && !sliderEditing && !sliderSending) {
+			const updated = (role) => {
+				const d = dp(role);
+				return d && d.quality !== "unknown" ? d.updated_ms || null : null;
+			};
+			const v = sliderValue({ value: number(sliderRole), updated: updated(sliderRole) },
+				sliderReportRole ? number(sliderReportRole) : null, sliderMoves.map(updated));
 			slider.value = v === null ? 0 : Math.max(0, Math.min(100, v));
 		}
 		if (flameRow) {
