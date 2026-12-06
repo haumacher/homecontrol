@@ -204,8 +204,16 @@ W hc.ehome: connection lost: a message could not be sent within 10 s [heap ...];
   `ws_client_writable()` after a message when the core asked (`want_writable()`). The write is
   what the loop must not wait for: on the C6 it costs about 6 ms of CPU per 1.3 KB message (the
   TLS record and the frame mask), and a message that finds lwIP's send buffer below its low-water
-  mark (`TCP_SNDLOWAT`, 2881 of 5760 B) waits about 60 ms in `esp_transport_poll_write` for the
-  server's ACK. The live feed's bulk messages (the snapshot's chunks, the monitor's batches) are
+  mark waits in `esp_transport_poll_write` for the server's ACK. The library writes a frame as two
+  TLS records (its header, then its payload), each after such a poll: with the send buffer of two
+  segments (2880 B, #74) lwIP's default low-water mark is the buffer less one byte, so every record
+  waited for the ACK of the one before, a delayed ACK of the server (Linux: 40 ms) and a round trip
+  per record, two per message (haumacher/ehome #246: 80 to 100 ms per message of the bus session on
+  the LAN, a round trip more each through the internet). The project defines `TCP_SNDLOWAT` as one
+  segment (`platform/esp/CMakeLists.txt`; the memory bound stays the send buffer), and the client
+  switches Nagle's algorithm off on its socket (`TCP_NODELAY`, set on `WEBSOCKET_EVENT_CONNECTED`; the
+  library has no setting for it and keeps its transport to itself, so the socket is found among
+  lwIP's by the port of E-Home's address), which would hold the payload's segment for the same ACK. The live feed's bulk messages (the snapshot's chunks, the monitor's batches) are
   admitted only while they leave `EhomeLink::kBulkReserve` (a whole answer and 256 B) free; an
   answer that finds no room is held in the response envelope and sent first on writable or the
   next tick (the feed waits behind it; after `kHoldMs`, 10 s, the link gives up on the

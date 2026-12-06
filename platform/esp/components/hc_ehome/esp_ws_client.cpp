@@ -20,6 +20,8 @@
 #include "heap_watch.h"
 #include "hc/ehome_link.h"
 #include "hc/live_feed.h"
+#include "hc/log.h"
+#include "lwip/sockets.h"
 #if CONFIG_MBEDTLS_CERTIFICATE_BUNDLE
 #include "esp_crt_bundle.h"
 #endif
@@ -82,11 +84,79 @@ void append_heap(char* reason, size_t size, int length) {
 	reason[n] = '\0';
 }
 
+/// The port of a ws:// or wss:// address (80 or 443 unless it names one).
+uint16_t url_port(const char* url, bool tls) {
+	const char* host = std::strstr(url, "://");
+	host = host == nullptr ? url : host + 3;
+	const char* end = host + std::strcspn(host, "/?#");
+	const char* colon = nullptr;
+	for (const char* p = host; p < end; ++p) {
+		if (*p == ']') {
+			colon = nullptr; // an IPv6 literal: its colons are no port
+		} else if (*p == ':') {
+			colon = p;
+		}
+	}
+	if (colon == nullptr || colon + 1 == end) {
+		return tls ? 443 : 80;
+	}
+	unsigned port = 0;
+	for (const char* p = colon + 1; p < end && *p >= '0' && *p <= '9'; ++p) {
+		port = port * 10 + static_cast<unsigned>(*p - '0');
+	}
+	return port > 0 && port <= 0xFFFF ? static_cast<uint16_t>(port) : (tls ? 443 : 80);
+}
+
+/// Switches Nagle's algorithm off on the connection to E-Home (haumacher/ehome #246).
+///
+/// The library writes every frame in two pieces, its header and its payload (two TLS records, two TCP
+/// segments). With Nagle's algorithm the payload waits until the server has acknowledged the header,
+/// which a server delays (Linux: 40 ms) and which crosses the network once more: every message of the
+/// controller, the outcome of a frame of the bus session and each indication, came a delayed
+/// acknowledgement and a round trip late. The library has no setting for the socket and keeps its
+/// transport to itself, so the socket is found among lwIP's by its peer's port: a connected TCP socket
+/// to the port of E-Home's address (another one to that port, an image fetch, takes no harm).
+///
+/// Runs on the client task, right after the connection was established.
+void disable_nagle(uint16_t port) {
+	int found = 0;
+	for (int fd = LWIP_SOCKET_OFFSET; fd < LWIP_SOCKET_OFFSET + CONFIG_LWIP_MAX_SOCKETS; ++fd) {
+		int type = 0;
+		socklen_t length = sizeof(type);
+		if (getsockopt(fd, SOL_SOCKET, SO_TYPE, &type, &length) != 0 || type != SOCK_STREAM) {
+			continue;
+		}
+		struct sockaddr_storage peer = {};
+		socklen_t peer_length = sizeof(peer);
+		if (getpeername(fd, reinterpret_cast<struct sockaddr*>(&peer), &peer_length) != 0) {
+			continue;
+		}
+		uint16_t peer_port = peer.ss_family == AF_INET
+			? ntohs(reinterpret_cast<const struct sockaddr_in*>(&peer)->sin_port)
+#if LWIP_IPV6
+			: peer.ss_family == AF_INET6 ? ntohs(reinterpret_cast<const struct sockaddr_in6*>(&peer)->sin6_port)
+#endif
+			: 0;
+		if (peer_port != port) {
+			continue;
+		}
+		int on = 1;
+		if (setsockopt(fd, IPPROTO_TCP, TCP_NODELAY, &on, sizeof(on)) == 0) {
+			++found;
+		}
+	}
+	if (found == 0) {
+		Log::warn(kTag, "no socket to port %u found: Nagle's algorithm stays on (each message waits for the server's ACK)",
+			static_cast<unsigned>(port));
+	}
+}
+
 } // namespace
 
 struct EspWebSocketClient::Session {
 	EspWebSocketClient* owner = nullptr;
 	uint32_t generation = 0;
+	uint16_t server_port = 0; ///< The port of E-Home's address (disable_nagle()).
 	esp_websocket_client_handle_t client = nullptr;
 	SemaphoreHandle_t consumed = nullptr;
 	StaticSemaphore_t consumed_storage;
@@ -261,6 +331,7 @@ void EspWebSocketClient::Session::handler(void* arg, esp_event_base_t, int32_t i
 	}
 	switch (id) {
 		case WEBSOCKET_EVENT_CONNECTED:
+			disable_nagle(s.server_port);
 			s.connected.store(true);
 			s.message_opcode = 0;
 			s.text_length = 0;
@@ -501,6 +572,7 @@ bool EspWebSocketClient::connect(const char* url, WebSocketClientListener& liste
 	s->queue = queue;
 	s->owner = this;
 	s->generation = ++generation_;
+	s->server_port = url_port(url, tls);
 	s->consumed = xSemaphoreCreateBinaryStatic(&s->consumed_storage);
 	s->io = xSemaphoreCreateMutexStatic(&s->io_storage);
 

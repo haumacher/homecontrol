@@ -22,6 +22,17 @@ include($ENV{IDF_PATH}/tools/cmake/project.cmake)
 # The managed components (main/idf_component.yml) are pinned per target: the component manager
 # records the target in its lock file and would rewrite a shared one on every target switch.
 idf_build_set_property(DEPENDENCIES_LOCK "${CMAKE_CURRENT_LIST_DIR}/dependencies.lock.${IDF_TARGET}")
+
+# A socket is writable for select() while one segment still fits its send buffer (lwIP's default:
+# while the buffer is nearly empty). With the send buffer of two segments (sdkconfig.defaults.app,
+# homecontrol #74) lwIP's default TCP_SNDLOWAT is the buffer less one byte: after any write the
+# socket stays unwritable until everything sent is acknowledged, and the TLS transport, which waits
+# for writability before each write, sends one TLS record per round trip. The WebSocket library writes
+# a frame as two records (header, payload): every message to E-Home took two round trips, each with
+# the server's delayed acknowledgement (haumacher/ehome #246, measured 80-100 ms per message on the
+# LAN). The memory bound stays the send buffer; this only lets select() report room that is there.
+idf_build_set_property(COMPILE_DEFINITIONS "TCP_SNDLOWAT=TCP_MSS" APPEND)
+
 project(homecontrol)
 
 hc_check_partition_table()
