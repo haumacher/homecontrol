@@ -94,6 +94,9 @@ endfunction()
 
 # The app descriptor's version is the core's hc::kVersion (core/include/hc/version.h), so the
 # updater can check that a downloaded image is the version the manifest announced.
+# version.h is a dependency of the configuration: a new version reconfigures an existing build directory,
+# or its image would keep the version of its first configuration.
+set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${HC_ESP_DIR}/../../core/include/hc/version.h")
 file(STRINGS "${HC_ESP_DIR}/../../core/include/hc/version.h" _hc_version_line
 	REGEX "constexpr const char\\* kVersion = \"[^\"]+\"")
 string(REGEX REPLACE ".*kVersion = \"([^\"]+)\".*" "\\1" HC_VERSION "${_hc_version_line}")

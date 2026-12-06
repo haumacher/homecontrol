@@ -50,6 +50,8 @@ jobs:
 
       - name: Version and tag
         id: version
+        env:
+          GH_TOKEN: ${{ github.token }}
         run: |
           VERSION=$(sed -n 's/.*constexpr const char\* kVersion = "\([^"]*\)".*/\1/p' core/include/hc/version.h)
           echo "hc::kVersion is $VERSION"
@@ -59,6 +61,11 @@ jobs:
           if [ "$GITHUB_EVENT_NAME" = push ]; then
             if [ "$GITHUB_REF_NAME" != "v$VERSION" ]; then
               echo "::error::the tag $GITHUB_REF_NAME is not v$VERSION (hc::kVersion)"; exit 1
+            fi
+            # git describe skips a lightweight tag: the build id would name the previous release.
+            TAG_TYPE=$(gh api "repos/$GITHUB_REPOSITORY/git/ref/tags/$GITHUB_REF_NAME" --jq .object.type)
+            if [ "$TAG_TYPE" != tag ]; then
+              echo "::error::the tag $GITHUB_REF_NAME is lightweight ($TAG_TYPE); push an annotated tag: git tag -a $GITHUB_REF_NAME -m 'HomeControl $VERSION'"; exit 1
             fi
             echo "dry_run=false" >> "$GITHUB_OUTPUT"
           else
