@@ -934,7 +934,7 @@ bool ImageService::apply(const Plan& constant_plan, Source source) {
 		return false;
 	}
 	phase("compose");
-	DatapointStatus status = model_.load(composed.specs, composed.count);
+	DatapointStatus status = model_.load(composed.specs, composed.count, false, slot_names());
 	if (status != DatapointStatus::ok) {
 		report_.add(status == DatapointStatus::out_of_memory ? Report::Kind::no_memory : Report::Kind::apply,
 			"datapoints", "the datapoint model refused the image: %s", datapoint_status_name(status));
@@ -1076,7 +1076,7 @@ bool ImageService::reload_dynamic(const char* why) {
 	if (loaded_) {
 		engine_.flush();
 	}
-	DatapointStatus status = model_.load(composed.specs, composed.count, true);
+	DatapointStatus status = model_.load(composed.specs, composed.count, true, slot_names());
 	if (status != DatapointStatus::ok) {
 		refuse_dynamic("", "the datapoint model refused the reload: %s", datapoint_status_name(status));
 		Log::error(kTag, "model not reloaded (%s): %s; the model stays as it is", why, dynamic_refusal()->reason);
@@ -1199,6 +1199,15 @@ bool ImageService::fail_applied(Source source, const char* path, const char* for
 		changed_();
 	}
 	return false;
+}
+
+StableNames ImageService::slot_names() const {
+	StableNames names;
+	if (mapped_ != nullptr) {
+		names.begin = reinterpret_cast<const char*>(mapped_);
+		names.size = reinterpret_cast<const bin::Header*>(mapped_)->length;
+	}
+	return names;
 }
 
 void ImageService::tear_down() {

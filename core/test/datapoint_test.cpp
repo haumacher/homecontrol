@@ -530,10 +530,13 @@ TEST_CASE("DatapointModel and the DPT codecs: a telegram becomes a datapoint val
 
 TEST_CASE("DatapointModel memory per datapoint") {
 	// The budget documented in doc/datapoints.md: the table entry plus 2 bytes of name index plus
-	// the name with its NUL. 64 bytes on the 32-bit ESP, 72 on a 64-bit host (value, time, the
-	// name, owner and transmitter pointers, id, type, flags, quality, padded to 8).
-	CHECK(sizeof(Datapoint) <= 72);
-	CHECK(sizeof(Datapoint) == (32 + 8 + 3 * sizeof(void*) + 6 + 7) / 8 * 8);
+	// the name with its NUL unless it stays in the image (homecontrol #119). 40 bytes on the 32-bit
+	// ESP, 56 on a 64-bit host (time, the name, owner and transmitter pointers, the value's 10 bytes
+	// or the pointer to a string or raw value, id, type, flags, quality, pending, value type and
+	// length, padded to 8); 64 and 72 with a whole Value inside before #119.
+	constexpr size_t kValueBytes = (10 + sizeof(void*) - 1) / sizeof(void*) * sizeof(void*);
+	CHECK(sizeof(Datapoint) <= 56);
+	CHECK(sizeof(Datapoint) == (8 + 3 * sizeof(void*) + kValueBytes + 8 + 7) / 8 * 8);
 }
 
 namespace {

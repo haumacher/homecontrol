@@ -196,16 +196,23 @@ Allocated once per `load()`, nothing in steady state:
 
 | Part | Size per datapoint |
 |---|---|
-| `Datapoint` table entry (value 32, time 8, name, owner and transmitter pointers, id, type, flags, quality) | 64 bytes on the ESP32 (32-bit), 72 on a 64-bit host |
+| `Datapoint` table entry (time 8, name, owner and transmitter pointers, the value's 10 bytes or the pointer to a string or raw value, id, type, flags, quality, pending, the value's type and length) | 40 bytes on the ESP32 (32-bit), 56 on a 64-bit host |
 | Name index (ids sorted by name) | 2 bytes |
-| Name | its length + 1 byte |
+| Name | nothing when it stays in the image's slot, else its length + 1 byte |
+| A string or raw value | 30 bytes (`Value`'s storage), for a datapoint of that type only |
 
-So a datapoint with a 20-character name takes 87 bytes on the ESP32; 1000 such datapoints about
-85 KB. (The transmitter pointer added 8 bytes per entry on both: 4 bytes of pointer and 4 of
-padding to the 8-byte alignment of the time.) The model object itself (listeners, pointers) takes about 60 bytes on the ESP32. Two blocks are allocated
-per load (the table, and the names with the index); during a reload the old and the new tables
-exist at the same time until the new one is validated. Allocation failure refuses the load
-(`out_of_memory`), it never aborts.
+So a datapoint of the image takes 42 bytes on the ESP32, whatever its name; 1000 of them about 41
+KB. A datapoint keeps its value in 10 bytes (the longest small value, a `DateTime`; homecontrol
+#119): `Datapoint::value()` returns a copy, a whole `Value` of 32 bytes, which the table entry held
+before (64 bytes then, and the names copied: the house controller's 290 datapoints took 28.5 KB
+of its heap, 12.3 KB since). The names of the image's datapoints stay in the image's slot (flash,
+mapped, read in place; `DatapointModel::load()` with `StableNames`): the image service clears the
+model before anything unmaps the slot (a redeploy, a failed apply, a refused image, the unload).
+Names from elsewhere (the providers' datapoints) are copied. The model object itself (listeners,
+pointers) takes about 60 bytes on the ESP32. The table is allocated in chunks of 32 datapoints
+(1280 bytes on the ESP32) plus one block for the copied names, the index and the string and raw
+values; during a reload the old and the new tables exist at the same time until the new one is
+validated. Allocation failure refuses the load (`out_of_memory`), it never aborts.
 
 ## DPT codecs
 

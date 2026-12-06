@@ -275,6 +275,41 @@ bool operator==(const Value& a, const Value& b) {
 }
 
 // ----------------------------------------------------------------------------------------------
+// Datapoint
+
+Value Datapoint::value() const {
+	static_assert(sizeof(bool) <= Value::kSmall && sizeof(uint32_t) <= Value::kSmall && sizeof(double) <= Value::kSmall &&
+			sizeof(TimeOfDay) <= Value::kSmall && sizeof(Date) <= Value::kSmall && sizeof(DateTime) <= Value::kSmall &&
+			sizeof(Controlled) <= Value::kSmall && sizeof(Color) <= Value::kSmall,
+		"every value but a string or raw one fits a datapoint's small bytes");
+	static_assert(kWideBytes == Value::kStorage, "a wide value takes a Value's storage");
+	Value result;
+	if (value_type_ == ValueType::none) {
+		return result;
+	}
+	result.type_ = value_type_;
+	result.length_ = value_length_;
+	if (wide(type_)) {
+		std::memcpy(result.storage_, wide_, Value::kStorage);
+	} else {
+		std::memcpy(result.storage_, small_, Value::kSmall);
+	}
+	return result;
+}
+
+void Datapoint::set_value(const Value& value) {
+	// The model stores only values of the datapoint's type (or none); where the bytes go follows the
+	// datapoint's type, so that a wrong one could not write through wide_.
+	value_type_ = value.type_;
+	value_length_ = value.length_;
+	if (wide(type_)) {
+		std::memcpy(wide_, value.storage_, Value::kStorage);
+	} else {
+		std::memcpy(small_, value.storage_, Value::kSmall);
+	}
+}
+
+// ----------------------------------------------------------------------------------------------
 // DatapointModel
 
 DatapointModel::DatapointModel(const Clock& clock) : clock_(clock) {}
@@ -364,7 +399,8 @@ DatapointStatus DatapointModel::validate(const DatapointSpec* specs, size_t coun
 	return DatapointStatus::ok;
 }
 
-DatapointStatus DatapointModel::load(const DatapointSpec* specs, size_t count, bool keep_values) {
+DatapointStatus DatapointModel::load(const DatapointSpec* specs, size_t count, bool keep_values,
+	const StableNames& stable) {
 	if (refuse_busy("load")) {
 		return DatapointStatus::busy;
 	}
@@ -378,17 +414,26 @@ DatapointStatus DatapointModel::load(const DatapointSpec* specs, size_t count, b
 		return DatapointStatus::invalid_model;
 	}
 	size_t names_bytes = 0;
+	size_t in_place = 0;
+	size_t wide_count = 0;
 	for (size_t i = 0; i < count; ++i) {
 		size_t length = 0;
 		if (!valid_spec(specs[i], i, length)) {
 			return DatapointStatus::invalid_model;
 		}
-		names_bytes += length + 1;
+		if (stable.holds(specs[i].name, length)) {
+			++in_place; // the name stays where it is (homecontrol #119)
+		} else {
+			names_bytes += length + 1;
+		}
+		wide_count += Datapoint::wide(specs[i].type) ? 1 : 0;
 	}
 
-	// One block for the names followed by the sorted index (aligned for uint16_t).
+	// One block for the copied names, the sorted index (aligned for uint16_t) and the values of the
+	// string and raw datapoints.
 	size_t index_offset = (names_bytes + 1) & ~static_cast<size_t>(1);
-	size_t block = index_offset + count * sizeof(uint16_t);
+	size_t wide_offset = index_offset + count * sizeof(uint16_t);
+	size_t block = wide_offset + wide_count * Datapoint::kWideBytes;
 	size_t chunk_count = (count + kChunk - 1) / kChunk;
 	Datapoint** chunks = chunk_count > 0 ? new (std::nothrow) Datapoint*[chunk_count]() : nullptr;
 	bool chunked = chunk_count == 0 || chunks != nullptr;
@@ -407,15 +452,25 @@ DatapointStatus DatapointModel::load(const DatapointSpec* specs, size_t count, b
 	}
 	uint16_t* by_name = reinterpret_cast<uint16_t*>(names + index_offset);
 	char* cursor = names;
+	uint8_t* wide = reinterpret_cast<uint8_t*>(names + wide_offset);
 	for (size_t i = 0; i < count; ++i) {
 		size_t length = std::strlen(specs[i].name);
-		std::memcpy(cursor, specs[i].name, length + 1);
 		Datapoint& dp = chunks[i >> kChunkShift][i & (kChunk - 1)];
-		dp.name_ = cursor;
+		if (stable.holds(specs[i].name, length)) {
+			dp.name_ = specs[i].name;
+		} else {
+			std::memcpy(cursor, specs[i].name, length + 1);
+			dp.name_ = cursor;
+			cursor += length + 1;
+		}
 		dp.id_ = static_cast<uint16_t>(i);
 		dp.type_ = specs[i].type;
 		dp.flags_ = specs[i].flags;
-		cursor += length + 1;
+		if (Datapoint::wide(dp.type_)) {
+			std::memset(wide, 0, Datapoint::kWideBytes);
+			dp.wide_ = wide;
+			wide += Datapoint::kWideBytes;
+		}
 		by_name[i] = static_cast<uint16_t>(i);
 	}
 	auto name_of = [chunks](uint16_t id) { return chunks[id >> kChunkShift][id & (kChunk - 1)].name_; };
@@ -439,7 +494,7 @@ DatapointStatus DatapointModel::load(const DatapointSpec* specs, size_t count, b
 			Datapoint& dp = chunks[i >> kChunkShift][i & (kChunk - 1)];
 			const Datapoint* previous = find(dp.name_);
 			if (previous != nullptr && previous->type_ == dp.type_) {
-				dp.value_ = previous->value_;
+				dp.set_value(previous->value());
 				dp.quality_ = previous->quality_;
 				dp.updated_ms_ = previous->updated_ms_;
 				dp.pending_ = previous->pending();
@@ -452,13 +507,12 @@ DatapointStatus DatapointModel::load(const DatapointSpec* specs, size_t count, b
 	names_ = names;
 	by_name_ = by_name;
 	count_ = count;
+	char kept_text[32] = "";
 	if (keep_values) {
-		Log::info(kTag, "model loaded: %u datapoints, %u bytes, %u values kept", static_cast<unsigned>(count),
-			static_cast<unsigned>(count * sizeof(Datapoint) + block), static_cast<unsigned>(kept));
-	} else {
-		Log::info(kTag, "model loaded: %u datapoints, %u bytes", static_cast<unsigned>(count),
-			static_cast<unsigned>(count * sizeof(Datapoint) + block));
+		std::snprintf(kept_text, sizeof(kept_text), ", %u values kept", static_cast<unsigned>(kept));
 	}
+	Log::info(kTag, "model loaded: %u datapoints, %u bytes (%u names in place)%s", static_cast<unsigned>(count),
+		static_cast<unsigned>(count * sizeof(Datapoint) + block), static_cast<unsigned>(in_place), kept_text);
 	return DatapointStatus::ok;
 }
 
@@ -655,7 +709,7 @@ DatapointStatus DatapointModel::report_stale(Technology& technology, uint16_t id
 	if (dp->quality_ != Quality::good) {
 		return DatapointStatus::ok; // Unknown stays unknown; stale stays stale.
 	}
-	Value old_value = dp->value_;
+	Value old_value = dp->value();
 	Quality old_quality = dp->quality_;
 	dp->quality_ = Quality::stale;
 	notify(*dp, old_value, old_quality, UpdateOrigin::stale);
@@ -704,7 +758,7 @@ DatapointStatus DatapointModel::restore(uint16_t id, const Value& value) {
 			value_type_name(value.type()), value_type_name(dp->type_));
 		return DatapointStatus::wrong_type;
 	}
-	dp->value_ = *converted;
+	dp->set_value(*converted);
 	dp->quality_ = Quality::good; // persist: the last value counts (homecontrol #100)
 	return DatapointStatus::ok;
 }
@@ -721,7 +775,7 @@ DatapointStatus DatapointModel::carry(uint16_t id, const Value& value, Quality q
 	if (value.type() != dp->type_ && !value.empty()) {
 		return DatapointStatus::wrong_type;
 	}
-	dp->value_ = value;
+	dp->set_value(value);
 	dp->quality_ = quality;
 	dp->updated_ms_ = updated_ms;
 	dp->pending_ = pending; // bind() drops it unless the new owner holds commands
@@ -792,9 +846,9 @@ DatapointStatus DatapointModel::read(uint16_t id) {
 }
 
 void DatapointModel::store(Datapoint& datapoint, const Value& value, UpdateOrigin origin) {
-	Value old_value = datapoint.value_;
+	Value old_value = datapoint.value();
 	Quality old_quality = datapoint.quality_;
-	datapoint.value_ = value;
+	datapoint.set_value(value);
 	datapoint.quality_ = Quality::good;
 	datapoint.updated_ms_ = clock_.monotonic_ms();
 	notify(datapoint, old_value, old_quality, origin);

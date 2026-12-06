@@ -234,6 +234,9 @@ private:
 	void refuse_dynamic(const char* path, const char* format, ...) HC_PRINTF_FORMAT(3, 4);
 	void accept_dynamic();
 	void tear_down();
+	/// The image in the mapped slot, whose datapoint names the model keeps in place (homecontrol
+	/// #119); empty while nothing is mapped. Every unmap clears the model first.
+	StableNames slot_names() const;
 	void apply_settings(const Plan& plan);
 	void drop_swap();
 	/// The model's values by name hash, merged with `merge`'s entries of other hashes; nullptr
@@ -272,7 +275,8 @@ private:
 	bool started_ = false;
 	uint32_t token_ = 1;
 	uint64_t loaded_ms_ = 0;
-	/// The mapped slot and the image in it (while loaded).
+	/// The mapped slot and the image in it (while loaded). The model's image datapoints are named by
+	/// its bytes: whatever unmaps it clears the model first (stop_image(), tear_down()).
 	const uint8_t* mapped_ = nullptr;
 	bin::View view_;
 	/// The open receive (spec 6 step 3).

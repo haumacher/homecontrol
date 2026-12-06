@@ -13,6 +13,7 @@
 namespace hc {
 
 class Technology;
+class Datapoint;
 
 /// The kind of value a datapoint holds. Technology neutral: a KNX datapoint type, a Zigbee cluster
 /// attribute or a rule parameter all map onto one of these (doc/datapoints.md).
@@ -191,7 +192,12 @@ public:
 	friend bool operator!=(const Value& a, const Value& b) { return !(a == b); }
 
 private:
+	friend class Datapoint; // keeps a value in fewer bytes (homecontrol #119)
+
 	static constexpr size_t kStorage = 30;
+	/// The bytes of the storage a value of any type but string and raw uses (the longest: a
+	/// DateTime, 10 bytes); the rest of its storage is zero.
+	static constexpr size_t kSmall = 10;
 
 	template <class T>
 	static Value make(ValueType type, const T& value);
@@ -251,6 +257,11 @@ public:
 	/// Longest name in bytes, without the terminating NUL.
 	static constexpr size_t kMaxName = 63;
 
+	Datapoint() : small_() {}
+	/// Not copied: a string or raw value lies in the model's block (homecontrol #119).
+	Datapoint(const Datapoint&) = delete;
+	Datapoint& operator=(const Datapoint&) = delete;
+
 	/// The stable id: the datapoint's index in the model it was loaded into.
 	uint16_t id() const { return id_; }
 	const char* name() const { return name_; }
@@ -264,8 +275,9 @@ public:
 	bool has_history() const { return (flags_ & DatapointFlags::kHistory) != 0; }
 	bool application() const { return (flags_ & DatapointFlags::kApplication) != 0; }
 
-	/// The current value; of type none while the quality is unknown.
-	const Value& value() const { return value_; }
+	/// The current value; of type none while the quality is unknown. A copy: the datapoint keeps its
+	/// value in fewer bytes than a Value (homecontrol #119).
+	Value value() const;
 	Quality quality() const { return quality_; }
 	/// Monotonic time of the last value update (report or command); 0 before the first (also for a
 	/// value restored from before the reboot: hc::ValueStore knows its wall-clock time).
@@ -284,16 +296,32 @@ public:
 private:
 	friend class DatapointModel;
 
-	Value value_;
+	/// Stores `value` (of the type none or type()).
+	void set_value(const Value& value);
+	/// The bytes of a string or raw value outside the datapoint (Value's storage).
+	static constexpr size_t kWideBytes = 30;
+	/// Whether a value of `type` is kept outside the datapoint (string and raw: wide_).
+	static bool wide(ValueType type) { return type == ValueType::string || type == ValueType::raw; }
+
 	uint64_t updated_ms_ = 0;
 	const char* name_ = "";
 	Technology* technology_ = nullptr;
 	Technology* transmitter_ = nullptr;
+	/// The value's bytes (homecontrol #119: a datapoint takes 40 bytes on the ESP32 instead of the 64
+	/// of a whole Value inside it): those of a small value here, those of a string or raw value in
+	/// Value::kStorage bytes of the model's name block, which `wide_` points to (set by the load for
+	/// a datapoint of such a type).
+	union {
+		uint8_t small_[Value::kSmall];
+		uint8_t* wide_;
+	};
 	uint16_t id_ = 0;
 	ValueType type_ = ValueType::none;
 	uint8_t flags_ = 0;
 	Quality quality_ = Quality::unknown;
 	bool pending_ = false;
+	ValueType value_type_ = ValueType::none; ///< The value's type: none or type_.
+	uint8_t value_length_ = 0;               ///< The length of a string or raw value.
 };
 
 /// What a model load declares about one datapoint.
@@ -394,6 +422,20 @@ enum class DatapointStatus : uint8_t {
 /// "ok", "unknown id", "wrong type", ...
 const char* datapoint_status_name(DatapointStatus status);
 
+/// Bytes that outlive a model load (DatapointModel::load()): the names of the specs that lie inside
+/// them are kept as pointers, not copied.
+struct StableNames {
+	const char* begin = nullptr;
+	size_t size = 0;
+
+	/// Whether the name of `length` bytes and its terminating NUL lie inside.
+	bool holds(const char* name, size_t length) const {
+		uintptr_t at = reinterpret_cast<uintptr_t>(name);
+		uintptr_t from = reinterpret_cast<uintptr_t>(begin);
+		return begin != nullptr && at >= from && length < size && at - from <= size - length - 1;
+	}
+};
+
 /// The table of all datapoints of the loaded runtime image, and the two ways a value changes:
 ///
 /// - report(): the technology says what the value is (a telegram arrived, a device reported).
@@ -402,8 +444,9 @@ const char* datapoint_status_name(DatapointStatus status);
 ///   the model takes the value at once.
 ///
 /// Both store the value with quality good and the current monotonic time, then tell every listener.
-/// Memory: load() allocates the table once (one block for the datapoints, one for the names and
-/// the name index); nothing is allocated afterwards. doc/datapoints.md has the budget.
+/// Memory: load() allocates the table once (the datapoints in chunks, one block for the names it
+/// copies, the name index and the values of string and raw datapoints); nothing is allocated
+/// afterwards. doc/datapoints.md has the budget.
 ///
 /// Threading: every method is called on the event loop's thread.
 class DatapointModel {
@@ -431,7 +474,14 @@ public:
 	/// spec/rules.md 7.6), and its Datapoint::pending() mark (a held command stays held when the new
 	/// owner holds commands, Technology::holds_commands()). Nothing is announced to the listeners:
 	/// the values did not change.
-	DatapointStatus load(const DatapointSpec* specs, size_t count, bool keep_values);
+	DatapointStatus load(const DatapointSpec* specs, size_t count, bool keep_values) {
+		return load(specs, count, keep_values, StableNames());
+	}
+
+	/// As load(); a name that lies in `stable` is referenced in place instead of copied (the names of
+	/// the runtime image in its slot; homecontrol #119). The caller keeps those bytes readable and
+	/// unchanged until the model is cleared or loaded again.
+	DatapointStatus load(const DatapointSpec* specs, size_t count, bool keep_values, const StableNames& stable);
 
 	/// The checks load() makes of each spec (name, type, flags; logged), without the duplicate names
 	/// and without allocating: ok, capacity or invalid_model.
@@ -553,8 +603,8 @@ private:
 
 	const Clock& clock_;
 	Datapoint** chunks_ = nullptr;
-	char* names_ = nullptr;       ///< All names, NUL-separated (one allocation).
-	uint16_t* by_name_ = nullptr; ///< Ids sorted by name (one allocation with names_).
+	char* names_ = nullptr;       ///< The copied names, NUL-separated, the index and the wide values (one allocation).
+	uint16_t* by_name_ = nullptr; ///< Ids sorted by name (in names_).
 	size_t count_ = 0;
 	DatapointListener* listeners_[kListenerCapacity] = {};
 	size_t listener_count_ = 0;
