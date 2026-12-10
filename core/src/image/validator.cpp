@@ -1018,8 +1018,9 @@ void Checker::constants() {
 }
 
 void Checker::initial_values() {
-	// The initial value of an application datapoint (9.7, format 1.2): a valid constant of the
-	// datapoint's expression type whose value converts exactly into the datapoint's type.
+	// The initial value of a datapoint with `virtual` (9.7, format 1.2) or with `persist` (format 1.4):
+	// a valid constant of the datapoint's expression type whose value converts exactly into the
+	// datapoint's type.
 	char reason[Report::kMaxReason + 1];
 	for (size_t i = 0; i < count(kDatapoints) && !full(); ++i) {
 		const DatapointRec& r = rec<DatapointRec>(kDatapoints, i);
@@ -1027,8 +1028,8 @@ void Checker::initial_values() {
 		if (!flags("init", r.init, kDatapointInitial) || (r.init & kDatapointInitial) == 0) {
 			continue;
 		}
-		if ((r.flags & kDatapointVirtual) == 0) {
-			refuse(path("init"), "malformed: an initial value of a datapoint without virtual");
+		if ((r.flags & (kDatapointVirtual | DatapointFlags::kPersist)) == 0) {
+			refuse(path("init"), "malformed: an initial value of a datapoint without virtual or persist");
 			continue;
 		}
 		if (!index("initial", kConstants, r.initial, false) || r.type < 1 || r.type > 12) {

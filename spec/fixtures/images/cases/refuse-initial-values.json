@@ -1,13 +1,17 @@
-{"comment": "Initial values refused (schema 1.9, homecontrol #107): only a datapoint with virtual has one; it is a JSON literal value of the datapoint's type (spec/rules.md 3.1) within the range of that type.",
+{"comment": "Initial values refused (schema 1.9, homecontrol #107; schema 1.11, homecontrol #124): only a datapoint with virtual or with persist has one (a KNX datapoint without persist, also one read on start or answering reads, and a value of the application without either have none); it is a JSON literal value of the datapoint's type (spec/rules.md 3.1) within the range of that type.",
  "expect": {"valid": false, "kind": "invalid", "refusals": [
-   {"path": "datapoints[0].initial", "reason": "only a datapoint with virtual has an initial value"},
+   {"path": "datapoints[0].initial", "reason": "only a datapoint with virtual or persist has an initial value"},
    {"path": "datapoints[1].initial", "reason": "not a value of type boolean"},
    {"path": "datapoints[2].initial", "reason": "not a value of type unsigned"},
    {"path": "datapoints[3].initial", "reason": "not a value of type signed"},
    {"path": "datapoints[4].initial", "reason": "not a value of type string"},
    {"path": "datapoints[5].initial", "reason": "not a value of type timeOfDay"},
-   {"path": "datapoints[6].initial", "reason": "not a value of type raw"}]},
- "image": {"schemaVersion": "1.9", "projectId": "case", "revision": 1},
+   {"path": "datapoints[6].initial", "reason": "not a value of type raw"},
+   {"path": "datapoints[7].initial", "reason": "only a datapoint with virtual or persist has an initial value"},
+   {"path": "datapoints[8].initial", "reason": "only a datapoint with virtual or persist has an initial value"},
+   {"path": "datapoints[9].initial", "reason": "not a value of type real"},
+   {"path": "datapoints[10].initial", "reason": "not a value of type unsigned"}]},
+ "image": {"schemaVersion": "1.11", "projectId": "case", "revision": 1},
  "datapoints": [
    {"id": "knx", "type": "boolean", "knx": {"dpt": "1.001", "listen": ["1/1/1"]}, "initial": false},
    {"id": "flag", "type": "boolean", "virtual": {}, "initial": 0},
@@ -15,4 +19,8 @@
    {"id": "big", "type": "signed", "virtual": {}, "initial": 2147483648},
    {"id": "long", "type": "string", "virtual": {}, "initial": "a text of more than 28 bytes!"},
    {"id": "time", "type": "timeOfDay", "virtual": {}, "initial": {"hour": 25, "minute": 0, "second": 0}},
-   {"id": "bytes", "type": "raw", "virtual": {}, "initial": "0A FF 1"}]}
+   {"id": "bytes", "type": "raw", "virtual": {}, "initial": "0A FF 1"},
+   {"id": "knx.read", "type": "real", "readable": true, "readOnStart": true, "knx": {"dpt": "9.001", "send": "1/1/2"}, "initial": 20.0},
+   {"id": "plain", "type": "unsigned", "writable": true, "initial": 0},
+   {"id": "knx.persisted", "type": "real", "persist": true, "knx": {"dpt": "9.001", "listen": ["1/1/3"]}, "initial": "warm"},
+   {"id": "knx.level", "type": "unsigned", "persist": true, "knx": {"dpt": "5.001", "listen": ["1/1/4"]}, "initial": -1}]}

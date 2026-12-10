@@ -1,0 +1,16 @@
+{"comment": "The initial values of persisted datapoints of schema 1.11 (format 1.4, homecontrol #124, haumacher/ehome #248): a datapoint with persist may carry an initial value whatever its technology, as one with virtual (schema 1.9). A group address the controller owns (persisted, answering reads, nobody else sends a state) starts with its initial value on the first start and after a new image that drops its persisted value; a persisted value wins, and a report or an answer from the bus replaces it. KNX datapoints of boolean, unsigned, signed, real, enumeration and timeOfDay, one read on start, a value of the application without virtual, and a persisted KNX datapoint without an initial value (as before 1.11).",
+ "expect": {"valid": true},
+ "image": {"schemaVersion": "1.11", "projectId": "case", "revision": 1},
+ "datapoints": [
+   {"id": "wohnzimmer.heimkino", "type": "boolean", "label": "Heimkino", "readable": true, "persist": true, "knx": {"dpt": "1.001", "send": "1/2/3"}, "initial": false},
+   {"id": "hall.on", "type": "boolean", "writable": true, "transmit": true, "readable": true, "persist": true, "knx": {"dpt": "1.001", "send": "1/2/4", "listen": ["1/2/5"]}, "initial": true},
+   {"id": "dimmer.level", "type": "unsigned", "unit": "%", "writable": true, "transmit": true, "persist": true, "knx": {"dpt": "5.001", "send": "1/3/1"}, "initial": 40},
+   {"id": "scene.offset", "type": "signed", "persist": true, "knx": {"dpt": "6.010", "listen": ["1/3/2"]}, "initial": -3},
+   {"id": "living.setpoint", "type": "real", "unit": "°C", "writable": true, "transmit": true, "readable": true, "persist": true, "readOnStart": true, "knx": {"dpt": "9.001", "send": "1/4/1"}, "initial": 21.5},
+   {"id": "hvac.mode", "type": "enumeration", "persist": true, "knx": {"dpt": "20.102", "listen": ["1/4/2"]}, "initial": 1},
+   {"id": "wake.time", "type": "timeOfDay", "persist": true, "knx": {"dpt": "10.001", "listen": ["1/4/3"]}, "initial": {"hour": 6, "minute": 30, "second": 0}},
+   {"id": "counter", "type": "unsigned", "writable": true, "persist": true, "initial": 7},
+   {"id": "sun", "type": "boolean", "persist": true, "knx": {"dpt": "1.001", "listen": ["1/1/1"]}}],
+ "rules": [{"id": "home-cinema", "name": "Home cinema", "reactions": [{"triggers": [{"kind": "datapoint", "datapoint": "sun"}],
+   "condition": {"kind": "datapoint", "name": "wohnzimmer.heimkino"},
+   "actions": [{"kind": "write", "datapoint": "hall.on", "value": {"kind": "literal", "type": "boolean", "value": false}}]}]}]}

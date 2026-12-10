@@ -21,6 +21,7 @@
 #include "hc/image/memory_image_slot.h"
 #include "hc/image/validator.h"
 #include "hc/knx/adapter.h"
+#include "hc/knx/group_value.h"
 #include "hc/knx/tunnel.h"
 #include "hc/rules/engine.h"
 #include "hc/value_store.h"
@@ -77,6 +78,21 @@ struct Boot {
 	void command(const char* name, const Value& value) {
 		REQUIRE(model.command(dp(name).id(), value) == DatapointStatus::ok);
 	}
+
+	/// A group telegram from the bus (`service` write or response) of `value` as `dpt` to `address`.
+	void receive(hc::knx::GroupAddress address, hc::knx::GroupService service, hc::Dpt dpt, const Value& value) {
+		hc::knx::LData frame;
+		const char* error = nullptr;
+		REQUIRE_MESSAGE(hc::knx::make_group_value(frame, address, service, dpt, value, &error), error);
+		knx.tunnel_frame(tunnel, frame);
+		run();
+	}
+
+	uint32_t firings(size_t rule) {
+		hc::rules::RuleDiagnostics d;
+		REQUIRE(service.engine().diagnostics(rule, d));
+		return d.firings;
+	}
 };
 
 std::string fixture(const std::string& name) {
@@ -125,6 +141,26 @@ void fix_crc(std::vector<uint8_t>& b) {
 		b[12 + i] = static_cast<uint8_t>(crc >> (8 * i));
 	}
 }
+
+/// A group address the controller owns (homecontrol #124, haumacher/ehome #248): `heimkino` is
+/// persisted and answers reads, nobody else sends its state; `setpoint` is persisted and read on
+/// start; a rule counts the updates of `heimkino`. `initial` is the member of `heimkino`.
+std::string owned_address(const char* initial, const char* heimkino_type = "boolean", const char* dpt = "1.001",
+	int revision = 1) {
+	return std::string(R"({"image": {"schemaVersion": "1.11", "projectId": "owned", "revision": )") +
+		std::to_string(revision) + R"(},
+"datapoints": [
+ {"id": "wohnzimmer.heimkino", "type": ")" + heimkino_type + R"(", "readable": true, "persist": true, "knx": {"dpt": ")" +
+		dpt + R"(", "send": "1/2/3"})" + initial + R"(},
+ {"id": "setpoint", "type": "real", "persist": true, "readOnStart": true, "knx": {"dpt": "9.001", "listen": ["1/4/1"]}, "initial": 21.5},
+ {"id": "updates", "type": "unsigned", "writable": true, "virtual": {}, "initial": 0}],
+"rules": [{"id": "count", "name": "Count", "reactions": [{"triggers": [{"kind": "datapoint", "datapoint": "wohnzimmer.heimkino"}],
+ "actions": [{"kind": "write", "datapoint": "updates", "value": {"kind": "binary", "op": "+",
+  "left": {"kind": "datapoint", "name": "updates"}, "right": {"kind": "literal", "type": "integer", "value": 1}}}]}]}]})";
+}
+
+const hc::knx::GroupAddress kHeimkino = hc::knx::GroupAddress::of(1, 2, 3);
+const hc::knx::GroupAddress kSetpoint = hc::knx::GroupAddress::of(1, 4, 1);
 
 } // namespace
 
@@ -276,7 +312,7 @@ TEST_CASE("InitialValue.TheDeviceRefusesAMalformedInitialValue") {
 				record(image, 3).init = 0x01;
 				record(image, 3).initial = record(image, 0).initial;
 			},
-			"datapoints[3].init", "malformed: an initial value of a datapoint without virtual"},
+			"datapoints[3].init", "malformed: an initial value of a datapoint without virtual or persist"},
 		{"a constant that does not exist",
 			[](hc_test::CompiledImage& image) { record(image, 0).initial = 999; },
 			"datapoints[0].initial", "malformed: constant 999 does not exist (3 constants)"},
@@ -312,4 +348,131 @@ TEST_CASE("InitialValue.TheDeviceRefusesAMalformedInitialValue") {
 	REQUIRE_MESSAGE(hc_test::deploy_bytes(boot.service, image.bytes), describe(boot.service.report()));
 	CHECK(boot.dp("a").quality() == Quality::unknown);
 	CHECK(boot.dp("b").value() == Value::of_signed(-15));
+}
+
+// ---- The initial value of a persisted datapoint (homecontrol #124, haumacher/ehome #248, format 1.4) ----
+
+TEST_CASE("InitialValue.ThePersistedCorpusCaseStartsWithItsInitialValues") {
+	// The corpus case (spec/fixtures/images/cases/accept-initial-values-persist.bin), format 1.4.
+	std::string text = fixture("cases/accept-initial-values-persist.bin");
+	std::vector<uint8_t> bytes(text.begin(), text.end());
+	REQUIRE(bytes.size() > 32);
+	CHECK(bytes[6] == 4); // format 1.4
+	Storage storage;
+	Boot boot(storage);
+	REQUIRE_MESSAGE(hc_test::deploy_bytes(boot.service, bytes), describe(boot.service.report()));
+	struct Expected {
+		const char* name;
+		Value value;
+	};
+	const Expected expected[] = {
+		{"wohnzimmer.heimkino", Value::of_bool(false)},
+		{"hall.on", Value::of_bool(true)},
+		{"dimmer.level", Value::of_unsigned(40)},
+		{"scene.offset", Value::of_signed(-3)},
+		{"living.setpoint", Value::of_real(21.5)},
+		{"hvac.mode", Value::of_enum(1)},
+		{"wake.time", Value::of_time(hc::TimeOfDay{0, 6, 30, 0})},
+		{"counter", Value::of_unsigned(7)},
+	};
+	for (const Expected& e : expected) {
+		CAPTURE(e.name);
+		const hc::Datapoint& dp = boot.dp(e.name);
+		CHECK(dp.quality() == Quality::good);
+		CHECK(dp.value() == e.value);
+		CHECK(dp.updated_ms() == 0); // the start, not an update
+	}
+	// Persisted without an initial value (as before 1.11): no value until one comes.
+	CHECK(boot.dp("sun").quality() == Quality::unknown);
+}
+
+TEST_CASE("InitialValue.AnOwnedGroupAddressStartsWithItsInitialValueWithoutAnUpdate") {
+	Storage storage;
+	Boot boot(storage);
+	REQUIRE_MESSAGE(boot.load(owned_address(R"(, "initial": true)")), describe(boot.service.report()));
+	boot.run();
+	const hc::Datapoint& heimkino = boot.dp("wohnzimmer.heimkino");
+	CHECK(heimkino.quality() == Quality::good);
+	CHECK(heimkino.value() == Value::of_bool(true));
+	CHECK(heimkino.updated_ms() == 0);
+	// No update: the rule triggered by it did not fire, and nothing was sent.
+	CHECK(boot.firings(0) == 0);
+	CHECK(boot.dp("updates").value() == Value::of_unsigned(0));
+	CHECK(boot.service.value_store().pending() == 0); // the value store does not write it
+	// The setpoint, read on start, has its initial value until the answer comes.
+	CHECK(boot.dp("setpoint").value() == Value::of_real(21.5));
+	CHECK(boot.dp("setpoint").quality() == Quality::good);
+}
+
+TEST_CASE("InitialValue.AReportFromTheBusReplacesTheInitialValueOfAPersistedDatapoint") {
+	Storage storage;
+	Boot boot(storage);
+	REQUIRE_MESSAGE(boot.load(owned_address(R"(, "initial": true)")), describe(boot.service.report()));
+	boot.run();
+	boot.p.clock.advance(5000);
+	boot.receive(kHeimkino, hc::knx::GroupService::write, hc::Dpt{1, 1}, Value::of_bool(false));
+	const hc::Datapoint& heimkino = boot.dp("wohnzimmer.heimkino");
+	CHECK(heimkino.value() == Value::of_bool(false));
+	CHECK(heimkino.quality() == Quality::good);
+	CHECK(heimkino.updated_ms() != 0);
+	CHECK(boot.firings(0) == 1); // a report is an update
+	CHECK(boot.dp("updates").value() == Value::of_unsigned(1));
+	// The answer to the read on start replaces the setpoint's initial value like any report.
+	boot.receive(kSetpoint, hc::knx::GroupService::response, hc::Dpt{9, 1}, Value::of_real(19.0));
+	CHECK(boot.dp("setpoint").value() == Value::of_real(19.0));
+	CHECK(boot.dp("setpoint").updated_ms() != 0);
+}
+
+TEST_CASE("InitialValue.APersistedValueWinsOverTheInitialValueOfAKnxDatapoint") {
+	Storage storage;
+	{
+		Boot first(storage);
+		REQUIRE_MESSAGE(first.load(owned_address(R"(, "initial": true)")), describe(first.service.report()));
+		first.run();
+		first.p.clock.advance(5000);
+		first.receive(kHeimkino, hc::knx::GroupService::write, hc::Dpt{1, 1}, Value::of_bool(false));
+		first.receive(kSetpoint, hc::knx::GroupService::write, hc::Dpt{9, 1}, Value::of_real(18.5));
+		first.service.flush();
+		CHECK(first.service.value_store().pending() == 0);
+	}
+	{
+		Boot second(storage);
+		REQUIRE(second.service.loaded());
+		second.run();
+		// The persisted values win; restoring them is no update either.
+		CHECK(second.dp("wohnzimmer.heimkino").value() == Value::of_bool(false));
+		CHECK(second.dp("wohnzimmer.heimkino").quality() == Quality::good);
+		CHECK(second.dp("setpoint").value() == Value::of_real(18.5));
+		CHECK(second.firings(0) == 0);
+	}
+}
+
+TEST_CASE("InitialValue.ANewImageThatDropsThePersistedValueGivesTheInitialValue") {
+	Storage storage;
+	{
+		Boot first(storage);
+		REQUIRE_MESSAGE(first.load(owned_address("", "real", "9.001")), describe(first.service.report()));
+		first.run();
+		CHECK(first.dp("wohnzimmer.heimkino").quality() == Quality::unknown); // no initial value
+		first.p.clock.advance(5000);
+		first.receive(kHeimkino, hc::knx::GroupService::write, hc::Dpt{9, 1}, Value::of_real(18.5));
+		CHECK(first.dp("wohnzimmer.heimkino").value() == Value::of_real(18.5));
+		first.service.flush();
+		// The swap to an image whose datapoint has another type keeps no value, and the persisted
+		// 18.5 is no unsigned value: the datapoint takes the initial value.
+		REQUIRE_MESSAGE(first.load(owned_address(R"(, "initial": 4)", "unsigned", "5.010", 2)),
+			describe(first.service.report()));
+		first.run();
+		CHECK(first.dp("wohnzimmer.heimkino").value() == Value::of_unsigned(4));
+		CHECK(first.dp("wohnzimmer.heimkino").quality() == Quality::good);
+		CHECK(first.dp("wohnzimmer.heimkino").updated_ms() == 0);
+		first.service.flush();
+	}
+	{
+		// After a restart too.
+		Boot second(storage);
+		REQUIRE(second.service.loaded());
+		second.run();
+		CHECK(second.dp("wohnzimmer.heimkino").value() == Value::of_unsigned(4));
+	}
 }

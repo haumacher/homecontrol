@@ -45,11 +45,11 @@ in `doc/image.md`); transported by `PUT /api/image` (`spec/api.md`). Fixtures:
   the flash for a case E-Home handles by sending the last valid deployment again, I9); a staging
   area beside the stored image (the scheme until firmware 1.2).
 - **I4. Two versions.** The source form is versioned by `image.schemaVersion` (`<major>.<minor>`,
-  this document 1.10, section 8): it is E-Home's and the corpus's; E-Home's compiler reads every
-  schema 1.0 to 1.10 and compiles each with the meaning its version gives it (an image of 1.6 whose
+  this document 1.11, section 8): it is E-Home's and the corpus's; E-Home's compiler reads every
+  schema 1.0 to 1.11 and compiles each with the meaning its version gives it (an image of 1.6 whose
   rule with states declares a parameter `state` keeps that parameter's datapoint and gets no state
   datapoint, section 8). The binary image is versioned by its **format version** `<major>.<minor>`
-  in the header (section 11; this document is format 1.3). The device reports the format it reads
+  in the header (section 11; this document is format 1.4). The device reports the format it reads
   and the size of its slot (`GET /api/status` `device.format` and `image.slot`, the E-Home
   connection's `auth`, `spec/api.md`); E-Home compiles for that format and refuses, before sending,
   an image larger than the slot ("Das Abbild hat N Bytes, der Controller fasst M") or one that needs
@@ -169,7 +169,7 @@ what section 10 lists. Where it says what "the device" does at run time, that ho
 
 | Member | Type | Required | Meaning |
 |---|---|---|---|
-| `schemaVersion` | string `<major>.<minor>` | yes | This document is `1.10` (section 8). The binary image carries it as text (9.6); its own version is the format version (I4, section 11). |
+| `schemaVersion` | string `<major>.<minor>` | yes | This document is `1.11` (section 8). The binary image carries it as text (9.6); its own version is the format version (I4, section 11). |
 | `projectId` | string, 1..63 | yes | E-Home's project. Shown in the status. |
 | `revision` | integer 0..4294967295 | yes | E-Home's deployment counter, shown in the status and returned by PUT. The device does not refuse an older revision: rolling back is a deployment like any other. |
 | `generatedAt` | string, 1..31 | no | ISO 8601 time of the export. |
@@ -207,16 +207,22 @@ An array of datapoint objects (at most 1024). The array order is the model order
 | `knx` | object | no | The KNX binding, below. |
 | `zigbee` | object | no | The Zigbee binding, below. Excludes `knx` and `virtual`. |
 | `virtual` | object (members reserved) | no | A value of the application: no technology; rules write it, the user commands it where it is `writable`. Excludes `knx` and `zigbee`. |
-| `initial` | the JSON literal value of the datapoint's type, below | no (only with `virtual`) | The initial value (1.9, homecontrol #107): the value the datapoint has when it has none, after a start or a new image. |
+| `initial` | the JSON literal value of the datapoint's type, below | no (only with `virtual` or `persist`) | The initial value (1.9, homecontrol #107; with `persist` 1.11, homecontrol #124): the value the datapoint has when it has none, after a start or a new image. |
 
-**The initial value** (1.9, homecontrol #107, haumacher/ehome#217). A datapoint with `virtual` may
-carry `initial`, its value until the first write, so that a rule reading a value of the application
-nobody has set yet meets a value instead of none (`conditionNoValue`, `spec/rules.md` 9.2). After a
-start, and when an image is applied, the datapoint takes it with quality good when it has no value of
-its own: a value kept across the swap (section 12) and a persisted value (`persist`, restored at the
+**The initial value** (1.9, homecontrol #107, haumacher/ehome#217; 1.11, homecontrol #124,
+haumacher/ehome#248). A datapoint with `virtual` or with `persist` may carry `initial`, its value
+until the first write or report, so that a rule reading it meets a value instead of none
+(`conditionNoValue`, `spec/rules.md` 9.2): a value of the application nobody has set yet, or a group
+address the controller owns (persisted, answering reads, nobody on the bus able to answer a read of
+its state) on the first start and after a new image that drops its persisted value. After a start,
+and when an image is applied, the datapoint takes it with quality good when it has no value of its
+own: a value kept across the swap (section 12) and a persisted value (`persist`, restored at the
 start, `doc/persistence.md`) win; then the initial value; a datapoint whose type changed in the new
-image keeps no value and takes it. Taking it is no update: no trigger fires, `sinceUpdate` counts
-from the start, the value store does not write it, and the history has no sample of it. The value
+image keeps no value and takes it (unless its persisted value converts exactly into the new type).
+Taking it is no update: no trigger fires, `sinceUpdate` counts from the start, no telegram is sent,
+the value store does not write it, and the history has no sample of it. A report or an answer from
+the technology (`readOnStart`) replaces it like any report; a `readable` KNX datapoint answers a read
+with it. The value
 form is the JSON literal value of `spec/rules.md` 3.1 of the expression type the datapoint's type
 is read as, within the datapoint's type:
 
@@ -235,12 +241,13 @@ is read as, within the datapoint's type:
 | `color` | `{"red", "green", "blue"}`, optional `"white"` | 0..255 each |
 | `raw` | hex octets separated by single spaces, `"0A FF"`, `""` for none | at most 14 bytes |
 
-Refusals at `datapoints[i].initial`: on a datapoint without `virtual` (`only a datapoint with virtual
-has an initial value`); not a value of the type or outside its range (`not a value of type
+Refusals at `datapoints[i].initial`: on a datapoint with neither `virtual` nor `persist` (`only a
+datapoint with virtual or persist has an initial value`); not a value of the type or outside its range (`not a value of type
 unsigned`). E-Home writes `initial` for every datapoint with `virtual`: the one set in the project,
 else the type's neutral value (`false`, `0`, `0.0`, `""`, `00:00`, 1970-01-01, 1970-01-01T00:00,
-the first element 0, `controlled(false, 0)`, `#000000`, no bytes). A datapoint without `initial`
-starts without a value, as before 1.9.
+the first element 0, `controlled(false, 0)`, `#000000`, no bytes); for a datapoint with `persist`
+and without `virtual` (a group address) only the one set in the project (haumacher/ehome#248). A
+datapoint without `initial` starts without a value, as before 1.9.
 
 The archives of a history (issue #56): up to 4 objects `{"resolution": s, "retention": s}`, each a
 store of consolidated slots of `resolution` seconds kept for `retention` seconds, besides the raw
@@ -929,6 +936,20 @@ no image is loaded it answers 404 `image.none`, also when the slot holds bytes t
   A firmware of 1.3 loads an image of 1.2 and older unchanged (the byte is 0); `1h` stays
   valid. `GET /api/model` gives per datapoint with a history its `coverage` and `meter`
   (`spec/api.md`). Corpus cases `accept-history-meter` (format 1.3) and `refuse-history-meter`.
+- 1.11 and **format 1.4** (homecontrol #124, haumacher/ehome#248): the member `initial` (3.3) also on
+  a datapoint with `persist` and without `virtual`, whatever its technology: a group address the
+  controller owns starts with a value on the first start and after a new image that drops its
+  persisted value; a persisted value wins, a report or an answer from the bus replaces it. The
+  refusal of an initial value on a datapoint with neither reads `only a datapoint with virtual or
+  persist has an initial value`. In the binary image the datapoint record's `init` and `initial`
+  (9.7) are read with the flag `persist` as well. That is a combination a firmware of format 1.3
+  refuses (`malformed: an initial value of a datapoint without virtual`), so a new minor version:
+  E-Home writes `"schemaVersion": "1.11"` and the header's minor 4 for an image with an initial value
+  on a datapoint without `virtual` (an image without one is written as before: minor 3, 2, 1 or 0).
+  For a controller of format 1.3 it refuses, before sending, a project with such an initial value
+  (`the controller reads format 1.3; this project needs 1.4 (the initial values of persisted group
+  addresses): update the firmware`). A firmware of 1.4 loads an image of 1.3 and older unchanged.
+  Corpus cases `accept-initial-values-persist` (format 1.4) and `refuse-initial-values` (extended).
 
 ## 9. The binary image
 
@@ -970,7 +991,7 @@ The image starts with a header of 32 bytes; the section table follows it.
 |---|---|---|---|
 | 0 | `u8[4]` | `magic` | `48 43 49 4D` ("HCIM") |
 | 4 | `u16` | `major` | The format's major version: 1. |
-| 6 | `u16` | `minor` | The format's minor version the image is written in: the oldest whose fields and sections the image uses: 0 (format 1.0), 1 for an image with a section of format 1.1, 2 for one with an initial value (format 1.2), 3 for one with a meter flag (format 1.3; section 8). |
+| 6 | `u16` | `minor` | The format's minor version the image is written in: the oldest whose fields and sections the image uses: 0 (format 1.0), 1 for an image with a section of format 1.1, 2 for one with an initial value (format 1.2), 3 for one with a meter flag (format 1.3), 4 for one with an initial value of a datapoint without `virtual` (format 1.4; section 8). |
 | 8 | `u32` | `length` | The image's size in bytes, the signature included; a multiple of 8. |
 | 12 | `u32` | `crc` | CRC-32 (the IEEE polynomial as zlib's `crc32()`: reflected `0xEDB88320`, initial and final XOR `0xFFFFFFFF`) over the bytes `[0, signedEnd)` with this field taken as 0. |
 | 16 | `u32` | `flags` | Bit 0 `signed`: the image ends with a 64-byte Ed25519 signature (9.17). Other bits: none in 1.0. |
@@ -1121,7 +1142,7 @@ parameters, outputs and aggregated inputs. Record of 24 bytes:
 | 12 | `u8` | `type` | Value type code (9.14). |
 | 13 | `u8` | `flags` | Bits 0..6 the datapoint flags: `0x01` readable, `0x02` writable, `0x04` transmit, `0x08` readOnStart, `0x10` persist, `0x20` history, `0x40` application (`spec/api.md` "Datapoints"); bit 7 (`0x80`): the source has a `virtual` member (the API's `binding` shows `{"virtual": {}}`). |
 | 14 | `u8` | `owner` | Who owns it, below. |
-| 15 | `u8` | `init` | Bit 0: the datapoint has an initial value, `initial` names it (3.3; format 1.2, reserved and 0 before). Other bits: none. Only with flag bit 7 (`virtual`). |
+| 15 | `u8` | `init` | Bit 0: the datapoint has an initial value, `initial` names it (3.3; format 1.2, reserved and 0 before). Other bits: none. Only with flag bit 7 (`virtual`) or, from format 1.4, the flag `0x10` (`persist`). |
 | 16 | `u16` | `ownerIndex` | The owner's record, below. |
 | 18 | `u16` | `ownerMember` | Which of the owner's datapoints, below. |
 | 20 | `u16` | `history` | Index in `history` (9.9); `kNone` without. |
@@ -1690,8 +1711,8 @@ kinds and codes; the paths name the header (`header.<field>`), an entry of the s
 `i` the record's index) or a whole section (`strings`).
 
 **The hint.** A refusal of an unknown code, flag bit or required section adds, when the image's
-minor version is newer than the firmware's: ` (the image's format 1.4 is newer than this firmware
-reads, up to 1.3: update the firmware)`.
+minor version is newer than the firmware's: ` (the image's format 1.5 is newer than this firmware
+reads, up to 1.4: update the firmware)`.
 
 ### 10.1 The header, before the slot is erased
 
@@ -1699,7 +1720,7 @@ reads, up to 1.3: update the firmware)`.
 |---|---|---|---|
 | The body announced or received has at least 32 bytes. | `header` | `image.format` | `not a runtime image: 20 bytes, the header alone has 32` |
 | `magic` is `48 43 49 4D`. | `header.magic` | `image.format` | `not a runtime image: the magic is 7B 0A 09 22, not 48 43 49 4D ("HCIM")`; when the first byte is `{` it adds `: a JSON text (E-Home compiles the image; send the binary form)` |
-| `major` is 1. | `header.major` | `image.version` | `format 2.0: this firmware reads format 1 (up to 1.3)` |
+| `major` is 1. | `header.major` | `image.version` | `format 2.0: this firmware reads format 1 (up to 1.4)` |
 | `flags` has no bits but `signed`. | `header.flags` | `image.version` | `unknown flags 0x2` with the hint |
 | `length` equals the bytes of the body (at boot: is at most the slot's size). | `header.length` | `image.format` | `the header says 112 bytes, the body has 100` (at boot: `the header says 600000 bytes, the slot holds 524288`) |
 | `length` is a multiple of 8 and at least `headerSize`, plus 64 when `signed`. | `header.length` | `image.format` | `length 113 is not a multiple of 8`; `length 64 leaves no room for the signature` |
@@ -1765,7 +1786,7 @@ The fields not listed here are reserved (not checked) or plain numbers the runti
 |---|---|---|
 | `image` | `projectId`, `schemaVersion`; `name`, `generator`, `generatedAt` | id string; string |
 | `settings` | `tz`, `ntp`; `flags`; `lat`, `lon`, `elev` (with flag bit 0) | string; flags 0..1; range −90..90, −180..180, −500..9000 |
-| `datapoints` | `name`; `label`; `unit`; `type`; `owner`; `history`; `init`, `initial` | id string; label; string; code 1..12; code 0..7; index into `history` or `kNone`, and flag `0x20` set exactly when it is not `kNone` (`malformed: the history flag and the history index disagree`); flags 0..1, bit 0 only with flag bit 7 (`malformed: an initial value of a datapoint without virtual`); with bit 0 a constant index (checked after `constants`) of the datapoint's expression type (`malformed: constant 2 is a real, the signed datapoint takes integer`) whose value converts exactly into the datapoint's type (`malformed: constant 1 does not fit the unsigned datapoint`) |
+| `datapoints` | `name`; `label`; `unit`; `type`; `owner`; `history`; `init`, `initial` | id string; label; string; code 1..12; code 0..7; index into `history` or `kNone`, and flag `0x20` set exactly when it is not `kNone` (`malformed: the history flag and the history index disagree`); flags 0..1, bit 0 only with flag bit 7 or flag `0x10` (`malformed: an initial value of a datapoint without virtual or persist`); with bit 0 a constant index (checked after `constants`) of the datapoint's expression type (`malformed: constant 2 is a real, the signed datapoint takes integer`) whose value converts exactly into the datapoint's type (`malformed: constant 1 does not fit the unsigned datapoint`) |
 | `locations` | `id`; `label`; `parent`; `kind` | id string; label; index or `kNone`; code 0..5. The parents form no cycle (`malformed: the parents of location 4 form a cycle`). |
 | `functions` | `id`; `label`; `unit`; `room`; roles; `kind`; `scene`; `presses` | id string; label; string; location index or `kNone`; run in `roles`; code 0..7; range 0..64; each byte flags of bits 0..5 |
 | `roles` | `name`; `datapoint` | id string; datapoint index |
@@ -1874,7 +1895,7 @@ listeners do not name it`; `malformed: 18 listeners, the bindings use addresses 
 
 ## 11. Versioning of the binary image
 
-The header's `major.minor` (I4). This document is format **1.3**; the firmware reads exactly one
+The header's `major.minor` (I4). This document is format **1.4**; the firmware reads exactly one
 major version and every minor version up to its own.
 
 - **Another major version** is refused from the header, before the slot is erased (`image.version`,
@@ -2015,7 +2036,7 @@ each with the CRC recomputed unless the row is about the CRC):
 |---|---|---|---|
 | Cut to 100 bytes | `image.format` | `header.length` | `the header says 112 bytes, the body has 100` |
 | The source text `minimal.json` itself | `image.format` | `header.magic` | `not a runtime image: the magic is 7B 22 69 6D, not 48 43 49 4D ("HCIM"): a JSON text (E-Home compiles the image; send the binary form)` |
-| `header.major` 2 | `image.version` | `header.major` | `format 2.0: this firmware reads format 1 (up to 1.3)` |
+| `header.major` 2 | `image.version` | `header.major` | `format 2.0: this firmware reads format 1 (up to 1.4)` |
 | Byte 0x66 changed, CRC kept | `image.damaged` | `header.crc` | `the CRC-32 is 59772c42, the bytes give …: the image was damaged on the way or in the slot` |
 | Sent to a device that holds the installation key | `image.unsigned` | `header.flags` | `the image is not signed; …` |
 | `minimal.signed.bin` to a device holding the "rotated" key | `image.bad_signature` | `signature` | `the signature does not verify under the installation key 90ae 3702 f3a9 63ab` |
@@ -2054,7 +2075,10 @@ sections (haumacher/ehome#184) and the two are compared byte for byte as for eve
 value type (3.3); E-Home's compiler writes the same bytes (haumacher/ehome#217). The case
 `cases/accept-history-meter.json` (format 1.3, homecontrol #115) has meters of every numeric type and
 the ranges `6h` and `10y`; its `.bin` was written by the device's test compiler and E-Home's compiler
-writes the same bytes (haumacher/ehome#221).
+writes the same bytes (haumacher/ehome#221). The case `cases/accept-initial-values-persist.json`
+(format 1.4, homecontrol #124) has initial values of persisted KNX datapoints and of a persisted value
+of the application without `virtual`; its `.bin` was written by the device's test compiler, and
+E-Home's compiler writes the same bytes (haumacher/ehome#248).
 
 Readings fixed while writing the compiler (haumacher/ehome#176):
 - A node without a value type (a timer node) carries type code 0 (10.6).

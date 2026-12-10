@@ -17,12 +17,13 @@ class JsonWriter;
 /// record at `offset + i * entrySize` of its section, so a later minor version may lengthen records.
 namespace hc::image::bin {
 
-/// The format this firmware reads (section 11): major 1, every minor up to 3 (1.1: the anonymous
+/// The format this firmware reads (section 11): major 1, every minor up to 4 (1.1: the anonymous
 /// pages, homecontrol #91; 1.2: the initial values of application datapoints, homecontrol #107; 1.3:
-/// the meter flag of a history, homecontrol #115).
+/// the meter flag of a history, homecontrol #115; 1.4: the initial values of persisted datapoints,
+/// homecontrol #124).
 constexpr uint16_t kFormatMajor = 1;
-constexpr uint16_t kFormatMinor = 3;
-/// "1.3".
+constexpr uint16_t kFormatMinor = 4;
+/// "1.4".
 const char* format_text();
 
 constexpr uint16_t kNone = 0xFFFF;
@@ -175,7 +176,8 @@ enum Owner : uint8_t {
 constexpr uint16_t kRuleStateMember = 0x8000;
 /// The flag of a datapoint whose source has a `virtual` member (bit 7 of `flags`).
 constexpr uint8_t kDatapointVirtual = 0x80;
-/// The bit of DatapointRec::init: the datapoint has an initial value, DatapointRec::initial (format 1.2).
+/// The bit of DatapointRec::init: the datapoint has an initial value, DatapointRec::initial (format 1.2;
+/// with flag bit 7 `virtual`, from format 1.4 also with the flag `persist`).
 constexpr uint8_t kDatapointInitial = 0x01;
 
 struct DatapointRec {

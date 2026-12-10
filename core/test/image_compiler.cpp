@@ -567,6 +567,7 @@ private:
 	bool harness_;
 	bool has_initial_ = false; ///< A datapoint has an initial value: format 1.2.
 	bool has_meter_ = false;   ///< A history is a meter reading: format 1.3.
+	bool has_persisted_initial_ = false; ///< A datapoint without `virtual` has an initial value: format 1.4.
 	JsonSpanDocument document_;
 	std::map<uint16_t, Table> tables_;
 	std::vector<StringFix> string_fixes_;
@@ -662,19 +663,25 @@ bool Compiler::declared_datapoints(const JsonSpan& root) {
 			(member_flag(item, "persist", false) ? kPersist : 0));
 		bool is_virtual = has_member(item, "virtual");
 		bool technology = has_member(item, "knx") || has_member(item, "zigbee");
+		if (member(item, "initial", value)) {
+			// The initial value (3.3): a constant of the datapoint's expression type, appended in
+			// datapoint order before the rules' constants (9.18); format 1.2 with `virtual`, 1.4 on a
+			// datapoint with `persist` alone.
+			if (!is_virtual && (dp.flags & kPersist) == 0) {
+				return fail("datapoints[%u].initial: only a datapoint with virtual or persist has an initial value",
+					static_cast<unsigned>(datapoints_.size()));
+			}
+			Val parsed;
+			if (rules::val_from_json(rules::type_of_datapoint(type), document_.value(value), parsed) !=
+				rules::LiteralStatus::ok || !rules::convert_for_datapoint(parsed, type)) {
+				return fail("datapoints[%u].initial: no value of its type", static_cast<unsigned>(datapoints_.size()));
+			}
+			dp.initial = add_constant(parsed);
+			has_initial_ = true;
+			has_persisted_initial_ = has_persisted_initial_ || !is_virtual;
+		}
 		if (is_virtual) {
 			dp.flags = static_cast<uint8_t>(dp.flags | kApplication | kVirtual);
-			if (member(item, "initial", value)) {
-				// The initial value (3.3, format 1.2): a constant of the datapoint's expression type,
-				// appended in datapoint order before the rules' constants (9.18).
-				Val parsed;
-				if (rules::val_from_json(rules::type_of_datapoint(type), document_.value(value), parsed) !=
-					rules::LiteralStatus::ok || !rules::convert_for_datapoint(parsed, type)) {
-					return fail("datapoints[%u].initial: no value of its type", static_cast<unsigned>(datapoints_.size()));
-				}
-				dp.initial = add_constant(parsed);
-				has_initial_ = true;
-			}
 		} else if (!technology && !harness_) {
 			// A value of the application (3.3, 1.6). The harness's test technology (13.1) has no flag.
 			dp.flags = static_cast<uint8_t>(dp.flags | kApplication);
@@ -2970,10 +2977,11 @@ bool Compiler::assemble(std::vector<uint8_t>& out, const uint8_t* seed) {
 	const uint8_t magic[4] = {0x48, 0x43, 0x49, 0x4D};
 	std::memcpy(out.data(), magic, 4);
 	put16(out, 4, 1);
-	// Format 1.1 only for an image with its sections (spec/runtime-image.md 8): the anonymous pages.
-	// The oldest minor version that has what the image uses (section 8): 1.3 the meter flag, 1.2 the
-	// initial values, 1.1 the anonymous pages.
-	put16(out, 6, has_meter_ ? 3 : has_initial_ ? 2 : tables_.count(kUiAnonymous) != 0 && !tables_[kUiAnonymous].bytes.empty() ? 1 : 0);
+	// The oldest minor version that has what the image uses (spec/runtime-image.md section 8): 1.4 the
+	// initial value of a datapoint without `virtual`, 1.3 the meter flag, 1.2 the initial values, 1.1
+	// the anonymous pages.
+	put16(out, 6, has_persisted_initial_ ? 4 : has_meter_ ? 3 : has_initial_ ? 2 :
+		tables_.count(kUiAnonymous) != 0 && !tables_[kUiAnonymous].bytes.empty() ? 1 : 0);
 	put32(out, 8, static_cast<uint32_t>(length));
 	put32(out, 16, seed != nullptr ? 1 : 0);
 	put16(out, 20, static_cast<uint16_t>(header));
